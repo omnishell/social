@@ -9,6 +9,54 @@ __linkedin__() {
     if (( _m <= 0 )); then _m=$(( _m + 12 )); (( _y-- )); fi
     printf -v _LNKD_DEFAULT_VERSION "%04d%02d" "$_y" "$_m"
 
+    __social_lnkd_refresh() {
+        local data="${SOCIAL_ACCOUNTS[$_LNKD_KEY]:-}"
+        local rt cid csec
+        rt="$(__social_kv_get "$data" "refresh_token")"
+        cid="$(__social_kv_get "$data" "client_id")"
+        csec="$(__social_kv_get "$data" "client_secret")"
+
+        if [[ -z "$rt" || -z "$cid" || -z "$csec" ]]; then
+            __log "LinkedIn token for '$_LNKD_ACC' cannot be refreshed (missing refresh_token or client credentials). Re-authorize with 'social platform set ...'." -t error -l social
+            return 1
+        fi
+
+        __log "Refreshing LinkedIn access token for '$_LNKD_ACC'..." -t info -l social
+        local resp new_tok new_rt exp_in now exp_at
+        resp=$(curl -sS -X POST "https://www.linkedin.com/oauth/v2/accessToken" \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            --data-urlencode "grant_type=refresh_token" \
+            --data-urlencode "refresh_token=${rt}" \
+            --data-urlencode "client_id=${cid}" \
+            --data-urlencode "client_secret=${csec}")
+
+        new_tok="$(__social_json_val "$resp" "access_token")"
+        if [[ -z "$new_tok" ]]; then
+            __log "LinkedIn token refresh failed: $resp" -t error -l social
+            return 1
+        fi
+
+        new_rt="$(__social_json_val "$resp" "refresh_token")"
+        exp_in="$(__social_json_val "$resp" "expires_in")"
+        [[ -z "$new_rt" ]] && new_rt="$rt"
+        [[ -z "$exp_in" ]] && exp_in=5184000
+
+        printf -v now '%(%s)T' -1
+        exp_at=$(( now + exp_in ))
+
+        data="$(__social_kv_set "$data" "token" "$new_tok")"
+        data="$(__social_kv_set "$data" "refresh_token" "$new_rt")"
+        data="$(__social_kv_set "$data" "expires_at" "$exp_at")"
+        SOCIAL_ACCOUNTS["$_LNKD_KEY"]="$data"
+        _LNKD_TOKEN="$new_tok"
+        _LNKD_REFRESH="$new_rt"
+        _LNKD_EXPIRES="$exp_at"
+        __social_save_omnirc
+
+        __log "Refreshed LinkedIn access token for '$_LNKD_ACC' (valid ~$(( exp_in / 86400 )) days)." -t success -l social
+        return 0
+    }
+
     __social_lnkd_resolve_account() {
         __social_load_omnirc
         local req_acc="$1" t_env="${2:-${ENV:-global}}"
@@ -30,8 +78,20 @@ __linkedin__() {
         _LNKD_URN="$(__social_kv_get "$data" "urn")"
         _LNKD_VERSION="$(__social_kv_get "$data" "version")"
         _LNKD_NAME="$(__social_kv_get "$data" "name")"
+        _LNKD_REFRESH="$(__social_kv_get "$data" "refresh_token")"
+        _LNKD_EXPIRES="$(__social_kv_get "$data" "expires_at")"
+        _LNKD_CLIENT_ID="$(__social_kv_get "$data" "client_id")"
+        _LNKD_CLIENT_SECRET="$(__social_kv_get "$data" "client_secret")"
         if [[ -z "$_LNKD_VERSION" || "$_LNKD_VERSION" -lt 202506 ]]; then
             _LNKD_VERSION="$_LNKD_DEFAULT_VERSION"
+        fi
+
+        if [[ -n "$_LNKD_REFRESH" && -n "$_LNKD_CLIENT_ID" && -n "$_LNKD_CLIENT_SECRET" ]]; then
+            local now
+            printf -v now '%(%s)T' -1
+            if [[ -z "$_LNKD_EXPIRES" || "$_LNKD_EXPIRES" -le $(( now + 300 )) ]]; then
+                __social_lnkd_refresh || return 1
+            fi
         fi
         return 0
     }
@@ -209,7 +269,7 @@ __linkedin__() {
         local client_id="" client_secret="" org_id="" t_env="${ENV:-global}"
         local redirect_uri="http://localhost:8080/callback"
         local scopes="openid profile email w_member_social"
-        local auth_code=""
+        local auth_code="" refresh_token="" expires_in="" expires_at=""
 
         while [[ $# -gt 0 ]]; do
             case "$1" in
@@ -234,6 +294,12 @@ __linkedin__() {
                 --scopes=*)         scopes="${1#*=}"; shift ;;
                 --code)             auth_code="$2"; shift 2 ;;
                 --code=*)           auth_code="${1#*=}"; shift ;;
+                --refresh-token)    refresh_token="$2"; shift 2 ;;
+                --refresh-token=*)  refresh_token="${1#*=}"; shift ;;
+                --expires-in)       expires_in="$2"; shift 2 ;;
+                --expires-in=*)     expires_in="${1#*=}"; shift ;;
+                --expires-at)       expires_at="$2"; shift 2 ;;
+                --expires-at=*)     expires_at="${1#*=}"; shift ;;
                 -e|--env)           t_env="$2"; shift 2 ;;
                 --env=*)            t_env="${1#*=}"; shift ;;
                 -*)
@@ -248,12 +314,16 @@ __linkedin__() {
                         local kv_v="$(__social_kv_get "$1" "version")"
                         local kv_cid="$(__social_kv_get "$1" "client_id")"
                         local kv_csec="$(__social_kv_get "$1" "client_secret")"
+                        local kv_rt="$(__social_kv_get "$1" "refresh_token")"
+                        local kv_exp="$(__social_kv_get "$1" "expires_at")"
                         [[ -n "$kv_t" ]] && token="$kv_t"
                         [[ -n "$kv_a" ]] && acc="$kv_a"
                         [[ -n "$kv_u" ]] && urn="$kv_u"
                         [[ -n "$kv_v" ]] && version="$kv_v"
                         [[ -n "$kv_cid" ]] && client_id="$kv_cid"
                         [[ -n "$kv_csec" ]] && client_secret="$kv_csec"
+                        [[ -n "$kv_rt" ]] && refresh_token="$kv_rt"
+                        [[ -n "$kv_exp" ]] && expires_at="$kv_exp"
                     elif [[ -z "$token" ]]; then
                         token="$1"
                     elif [[ "$acc" == "default" ]]; then
@@ -320,12 +390,27 @@ __linkedin__() {
         [[ "$urn" != urn:li:* ]] && urn="urn:li:person:${urn}"
         display_name="${display_name//,/ }"
 
+        local key="${t_env}::lnkd::${acc}"
+        local old_data="${SOCIAL_ACCOUNTS[$key]:-}"
+        if [[ -z "$refresh_token" && -n "$old_data" ]]; then
+            refresh_token="$(__social_kv_get "$old_data" "refresh_token")"
+        fi
+        if [[ -z "$expires_at" && -z "$expires_in" && -n "$old_data" ]]; then
+            expires_at="$(__social_kv_get "$old_data" "expires_at")"
+        fi
+        if [[ -n "$expires_in" && -z "$expires_at" ]]; then
+            local now
+            printf -v now '%(%s)T' -1
+            expires_at=$(( now + expires_in ))
+        fi
+
         local entry="token:${token},urn:${urn},version:${version}"
         [[ -n "$display_name" ]] && entry+=",name:${display_name}"
         [[ -n "$client_id" ]] && entry+=",client_id:${client_id}"
         [[ -n "$client_secret" ]] && entry+=",client_secret:${client_secret}"
+        [[ -n "$refresh_token" ]] && entry+=",refresh_token:${refresh_token}"
+        [[ -n "$expires_at" ]] && entry+=",expires_at:${expires_at}"
 
-        local key="${t_env}::lnkd::${acc}"
         SOCIAL_ACCOUNTS["$key"]="$entry"
         if [[ -z "${SOCIAL_DEFAULTS["${t_env}::lnkd"]:-}" ]]; then
             SOCIAL_DEFAULTS["${t_env}::lnkd"]="$acc"
@@ -450,7 +535,7 @@ __linkedin__() {
         fi
 
         __log "Exchanging authorization code for LinkedIn access token..." -t info -l social
-        local token_resp access_token id_token jwt_claims jwt_sub="" jwt_name=""
+        local token_resp access_token id_token refresh_token="" expires_in="" jwt_claims jwt_sub="" jwt_name=""
         token_resp=$(curl -sS -X POST "https://www.linkedin.com/oauth/v2/accessToken" \
             -H "Content-Type: application/x-www-form-urlencoded" \
             --data-urlencode "grant_type=authorization_code" \
@@ -461,6 +546,8 @@ __linkedin__() {
 
         access_token="$(__social_json_val "$token_resp" "access_token")"
         id_token="$(__social_json_val "$token_resp" "id_token")"
+        refresh_token="$(__social_json_val "$token_resp" "refresh_token")"
+        expires_in="$(__social_json_val "$token_resp" "expires_in")"
 
         if [[ -n "$id_token" ]]; then
             jwt_claims="$(__social_jwt_payload "$id_token")"
@@ -475,6 +562,9 @@ __linkedin__() {
             return 1
         fi
 
+        if [[ -n "$org_id" ]]; then
+            [[ "$org_id" == urn:li:* ]] && urn="$org_id" || urn="urn:li:organization:${org_id}"
+        fi
         [[ -z "$urn" && -n "$jwt_sub" ]] && urn="urn:li:person:${jwt_sub}"
 
         __social_lnkd_set \
@@ -486,7 +576,9 @@ __linkedin__() {
             --env "$t_env" \
             ${urn:+--urn "$urn"} \
             ${jwt_name:+--name "$jwt_name"} \
-            ${org_id:+--org-id "$org_id"}
+            ${org_id:+--org-id "$org_id"} \
+            ${refresh_token:+--refresh-token "$refresh_token"} \
+            ${expires_in:+--expires-in "$expires_in"}
     }
 
     __social_lnkd_parse_posts() {

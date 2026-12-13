@@ -8,6 +8,7 @@
 
 - **Full LinkedIn API Integration (`mods/linkedin`)**:
   - Interactive **OAuth 2.0 Authorization Code flow** with a built-in local HTTP callback listener (`nc`) that automatically exchanges authorization codes for access tokens.
+  - **Automatic access-token renewal**: stores the OAuth refresh token and access-token expiry (`expires_at`) and transparently refreshes before API calls when the token is near expiry (or already expired).
   - Supports text posts, **article/link shares**, and **image/thumbnail uploads** (automatic asset initialization, binary upload, and URN attachment).
   - Supports publishing as a personal profile (`urn:li:person:...`) or an organization/company page (`urn:li:organization:...`) with visibility controls (`PUBLIC`, `CONNECTIONS`, `LOGGED_IN`).
   - Automatic LinkedIn REST API version negotiation with `/v2/ugcPosts` fallback and a local post history index (`~/.omni/social/linkedin_posts.tsv`) for listing and deleting published posts.
