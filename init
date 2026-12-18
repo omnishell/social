@@ -288,8 +288,13 @@ EOF
         esac
     }
 
+    __social__.__aliases__() {
+        alias s="social"
+    }
+
     __social__.__init__() {
         unalias lnkd 2>/dev/null || true
+        __aliases social
         __compl social
     }
 }

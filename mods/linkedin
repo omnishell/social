@@ -177,7 +177,7 @@ __linkedin__() {
         esc_owner="$(__social_json_escape "$_LNKD_URN")"
         init_payload="{\"initializeUploadRequest\":{\"owner\":\"${esc_owner}\"}}"
 
-        __log "Initializing LinkedIn image upload for '$img_path'..." -t info -l social
+        __log "Initializing LinkedIn image upload for '$img_path'..." -t info -l social >&2
         if ! __social_lnkd_request "POST" "${_LNKD_API_REST}/images?action=initializeUpload" "$init_payload"; then
             __log "Failed to initialize image upload (HTTP $_LNKD_HTTP_CODE): $_LNKD_RESP_BODY" -t error -l social
             return 1
