@@ -659,8 +659,9 @@ __linkedin__() {
                 if (q == "" && length(disp_text) > 80) {
                     disp_text = substr(disp_text, 1, 77) "..."
                 }
+                post_url = "https://www.linkedin.com/feed/update/" urn "/"
 
-                printf "%-42s | %-10s | %-11s | %-9s | %s\n", urn, dt_str, vis, state, disp_text
+                printf "%-42s | %-10s | %-11s | %-9s | %s | %s\n", urn, dt_str, vis, state, disp_text, post_url
                 ids = (ids == "" ? urn : ids " " urn)
                 count++
             }
@@ -690,7 +691,8 @@ __linkedin__() {
         BEGIN { ql = tolower(q); n = 0 }
         $1 == k {
             if (ql != "" && index(tolower($5), ql) == 0 && index(tolower($2), ql) == 0) next
-            rows[++n] = sprintf("%-42s | %-16s | %-11s | %-9s | %s", $2, $3, $4, "PUBLISHED", $5)
+            url = (NF >= 6 && $6 != "" ? $6 : "https://www.linkedin.com/feed/update/" $2 "/")
+            rows[++n] = sprintf("%-42s | %-16s | %-11s | %-9s | %s | %s", $2, $3, $4, "PUBLISHED", $5, url)
         }
         END {
             if (n == 0) {
@@ -752,6 +754,88 @@ __linkedin__() {
         if [[ -n "$id_line" && "$id_line" != "$parsed_ids" ]]; then
             SOCIAL_CACHE["$_LNKD_KEY"]="${id_line%$'\n'}"
             __social_save_omnirc
+        fi
+    }
+
+    __social_lnkd_post_url() {
+        local urn="$1"
+        [[ -z "$urn" ]] && return 1
+        printf "https://www.linkedin.com/feed/update/%s/" "$urn"
+    }
+
+    __social_lnkd_normalize_target() {
+        local target="$1"
+        [[ -z "$target" ]] && return 1
+
+        if [[ "$target" =~ ^[0-9]+$ ]]; then
+            printf "urn:li:share:%s" "$target"
+            return 0
+        fi
+
+        local decoded="$target"
+        decoded="${decoded//%3A/:}"
+        decoded="${decoded//%3a/:}"
+        decoded="${decoded//%28/(}"
+        decoded="${decoded//%29/)}"
+        decoded="${decoded//%2C/,}"
+        decoded="${decoded//%2c/,}"
+
+        if [[ "$decoded" =~ (urn:li:comment:\([^\)]*\)) ]]; then
+            printf "%s" "${BASH_REMATCH[1]}"
+            return 0
+        fi
+        if [[ "$decoded" =~ (urn:li:(share|ugcPost|activity):[0-9]+) ]]; then
+            printf "%s" "${BASH_REMATCH[1]}"
+            return 0
+        fi
+        if [[ "$decoded" == *activity-* && "$decoded" =~ activity-([0-9]+) ]]; then
+            printf "urn:li:activity:%s" "${BASH_REMATCH[1]}"
+            return 0
+        fi
+
+        printf "%s" "$target"
+    }
+
+    __social_lnkd_header_value() {
+        local headers="$1" wanted="${2,,}" line
+        while IFS= read -r line; do
+            line="${line%$'\r'}"
+            if [[ "${line,,}" == "${wanted}:"* ]]; then
+                local val="${line#*:}"
+                val="${val#"${val%%[![:space:]]*}"}"
+                val="${val%"${val##*[![:space:]]}"}"
+                printf "%s" "$val"
+                return 0
+            fi
+        done <<< "$headers"
+        return 1
+    }
+
+    __social_lnkd_comment_urn_parts() {
+        local urn="$1"
+        if [[ "$urn" =~ ^urn:li:comment:\(([^,]+),([^\)]+)\)$ ]]; then
+            printf "%s::%s" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+            return 0
+        fi
+        return 1
+    }
+
+    __social_lnkd_forget_post() {
+        local target="$1"
+        local cur_cache="${SOCIAL_CACHE[$_LNKD_KEY]:-}"
+        if [[ -n "$cur_cache" ]]; then
+            local new_cache="" u
+            for u in $cur_cache; do
+                [[ "$u" != "$target" ]] && new_cache+="${new_cache:+ }$u"
+            done
+            SOCIAL_CACHE["$_LNKD_KEY"]="$new_cache"
+            __social_save_omnirc
+        fi
+
+        local hist_file
+        hist_file="$(__social_lnkd_history_file)"
+        if [[ -f "$hist_file" ]]; then
+            LC_ALL=C awk -F'\t' -v k="$_LNKD_KEY" -v u="$target" '!($1 == k && $2 == u)' "$hist_file" > "${hist_file}.tmp" && mv "${hist_file}.tmp" "$hist_file"
         fi
     }
 
@@ -1086,17 +1170,517 @@ __linkedin__() {
             SOCIAL_CACHE["$_LNKD_KEY"]="${post_urn}${cur_cache:+ $cur_cache}"
             __social_save_omnirc
 
-            local now_str clean_msg hist_file
+            local now_str clean_msg hist_file hist_url
             printf -v now_str "%(%Y-%m-%d %H:%M)T" -1
             clean_msg="${msg//$'\n'/ }"
             clean_msg="${clean_msg//$'\t'/ }"
             hist_file="$(__social_lnkd_history_file)"
-            printf "%s\t%s\t%s\t%s\t%s\n" "$_LNKD_KEY" "$post_urn" "$now_str" "$visibility" "$clean_msg" >> "$hist_file"
+            hist_url="$(__social_lnkd_post_url "$post_urn")"
+            printf "%s\t%s\t%s\t%s\t%s\t%s\n" "$_LNKD_KEY" "$post_urn" "$now_str" "$visibility" "$clean_msg" "$hist_url" >> "$hist_file"
         fi
 
         __log "Published post to LinkedIn${post_urn:+: $post_urn}" -t success -l social
-        [[ -n "$post_urn" ]] && echo "$post_urn"
+        if [[ -n "$post_urn" ]]; then
+            echo "$post_urn"
+            echo "$(__social_lnkd_post_url "$post_urn")"
+        fi
         return 0
+    }
+
+    __social_lnkd_share_preview() {
+        local target="$1" vis="${2:-PUBLIC}" msg="$3" account="${4:-default}"
+        local target_url=""
+        target_url="$(__social_lnkd_post_url "$target" 2>/dev/null || true)"
+        printf "\n================ LINKEDIN SHARE PREVIEW ================\n"
+        printf "  Account:     %s\n" "$account"
+        printf "  Visibility:  %s\n" "${vis:-PUBLIC}"
+        printf "  Post:        %s\n" "$target"
+        [[ -n "$target_url" ]] && printf "  URL:         %s\n" "$target_url"
+        printf -- "-------------------------------------------------------\n"
+        if [[ -n "${msg//[[:space:]]/}" ]]; then
+            printf "%s\n" "$msg"
+        else
+            printf "(no commentary)\n"
+        fi
+        printf "=======================================================\n"
+    }
+
+    __social_lnkd_share_confirm() {
+        local target="$1" vis="${2:-PUBLIC}" msg="$3" account="${4:-default}" yes_flag="${5:-0}"
+        __social_lnkd_share_preview "$target" "$vis" "$msg" "$account"
+        (( yes_flag )) && return 0
+
+        local ans=""
+        if [[ -t 0 && -r /dev/tty && -w /dev/tty ]]; then
+            read -r -p "Share this post to LinkedIn? [y/N]: " ans </dev/tty
+        else
+            read -r -p "Share this post to LinkedIn? [y/N]: " ans
+        fi
+        case "${ans,,}" in
+            y|yes) return 0 ;;
+            *)
+                __log "Cancelled. Post was not shared." -t info -l social
+                return 1
+                ;;
+        esac
+    }
+
+    __social_lnkd_edit_share() {
+        local cur_target="$1" cur_vis="${2:-PUBLIC}" yes_flag="${3:-0}" account_label="${4:-default}"
+        local work_file
+        work_file="$(mktemp "/tmp/omni_social_lnkd_share_XXXXXX.md")" || {
+            __log "Failed to create temporary share file." -t error -l social
+            return 1
+        }
+
+        if ! __social_write_template_to "lnkd" "share" "$work_file"; then
+            rm -f "$work_file"
+            return 1
+        fi
+
+        if [[ -n "$cur_target" || -n "$cur_vis" ]]; then
+            local esc_target="${cur_target//\"/\\\"}"
+            LC_ALL=C awk -v t="$esc_target" -v vis="${cur_vis^^}" '
+            BEGIN { in_fm = 0; seen_post = 0; seen_vis = 0 }
+            NR == 1 && /^---[[:space:]]*$/ { in_fm = 1; print; next }
+            in_fm {
+                if ($0 ~ /^(---|\.\.\.)[[:space:]]*$/) {
+                    if (t != "" && !seen_post) print "post: \"" t "\""
+                    if (vis != "" && !seen_vis) print "visibility: " vis
+                    in_fm = 0
+                    print
+                    next
+                }
+                if ($0 ~ /^[[:space:]]*post[[:space:]]*:/) {
+                    if (t != "") { print "post: \"" t "\""; seen_post = 1 }
+                    else print
+                    next
+                }
+                if ($0 ~ /^[[:space:]]*visibility[[:space:]]*:/) {
+                    if (vis != "") { print "visibility: " vis; seen_vis = 1 }
+                    else print
+                    next
+                }
+                print
+                next
+            }
+            { print }
+            ' "$work_file" > "${work_file}.tmp" && mv "${work_file}.tmp" "$work_file"
+        fi
+
+        local initial_hash current_hash editor_ret ans
+        initial_hash="$(cksum < "$work_file")"
+
+        local fm_post fm_vis fm_msg
+        while true; do
+            if [[ -t 0 && -r /dev/tty && -w /dev/tty ]]; then
+                "${EDITOR:-vim}" "$work_file" </dev/tty >/dev/tty
+            else
+                "${EDITOR:-vim}" "$work_file"
+            fi
+            editor_ret=$?
+
+            if (( editor_ret != 0 )); then
+                rm -f "$work_file"
+                __log "Aborted: Editor exited with non-zero status." -t warning -l social
+                return 1
+            fi
+
+            current_hash="$(cksum < "$work_file")"
+            if [[ "$initial_hash" == "$current_hash" ]]; then
+                rm -f "$work_file"
+                __log "Aborted: Share template was not modified." -t warning -l social
+                return 1
+            fi
+
+            __social_parse_markdown "$work_file"
+            fm_post="${SOCIAL_FM[post]:-${SOCIAL_FM[urn]:-${SOCIAL_FM[url]:-}}}"
+            fm_vis="${SOCIAL_FM[visibility]:-$cur_vis}"
+            fm_msg="${SOCIAL_BODY:-${SOCIAL_FM[message]:-}}"
+
+            if [[ -z "$fm_post" ]]; then
+                __log "Post URN, URL or ID is missing from the share template." -t warning -l social
+                if (( yes_flag )); then
+                    rm -f "$work_file"
+                    return 1
+                fi
+                initial_hash="$current_hash"
+                continue
+            fi
+
+            fm_post="$(__social_lnkd_normalize_target "$fm_post")"
+            fm_vis="${fm_vis^^}"
+            __social_lnkd_share_preview "$fm_post" "$fm_vis" "$fm_msg" "$account_label"
+
+            if (( yes_flag )); then
+                _LNKD_SHARE_TARGET="$fm_post"
+                _LNKD_SHARE_MESSAGE="$fm_msg"
+                _LNKD_SHARE_VISIBILITY="$fm_vis"
+                rm -f "$work_file"
+                return 0
+            fi
+
+            ans=""
+            if [[ -t 0 && -r /dev/tty && -w /dev/tty ]]; then
+                read -r -p "Share this post to LinkedIn? [y/N/e(dit)]: " ans </dev/tty
+            else
+                read -r -p "Share this post to LinkedIn? [y/N/e(dit)]: " ans
+            fi
+            case "${ans,,}" in
+                y|yes)
+                    _LNKD_SHARE_TARGET="$fm_post"
+                    _LNKD_SHARE_MESSAGE="$fm_msg"
+                    _LNKD_SHARE_VISIBILITY="$fm_vis"
+                    rm -f "$work_file"
+                    return 0
+                    ;;
+                e|edit)
+                    initial_hash="$current_hash"
+                    continue
+                    ;;
+                *)
+                    rm -f "$work_file"
+                    __log "Cancelled. Post was not shared." -t info -l social
+                    return 1
+                    ;;
+            esac
+        done
+    }
+
+    __social_lnkd_interact() {
+        local action="" acc="" t_env="${ENV:-global}" target="" message=""
+        local visibility="PUBLIC" reaction_type="LIKE"
+        local parent_comment="" object_override="" message_set=0
+        local yes_flag=0 share_confirmed=0
+        local -a positional=()
+
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                -a|--account)        acc="$2"; shift 2 ;;
+                --account=*)         acc="${1#*=}"; shift ;;
+                -E|--env)            t_env="$2"; shift 2 ;;
+                --env=*)             t_env="${1#*=}"; shift ;;
+                -m|--message)        message="$2"; message_set=1; shift 2 ;;
+                --message=*)         message="${1#*=}"; message_set=1; shift ;;
+                -r|--reaction)       reaction_type="${2^^}"; shift 2 ;;
+                --reaction=*)        reaction_type="${1#*=}"; reaction_type="${reaction_type^^}"; shift ;;
+                --reaction-type)     reaction_type="${2^^}"; shift 2 ;;
+                --reaction-type=*)   reaction_type="${1#*=}"; reaction_type="${reaction_type^^}"; shift ;;
+                --reply|--parent|--parent-comment) parent_comment="$2"; shift 2 ;;
+                --reply=*|--parent=*|--parent-comment=*) parent_comment="${1#*=}"; shift ;;
+                --post|--object|--target) object_override="$2"; shift 2 ;;
+                --post=*|--object=*|--target=*) object_override="${1#*=}"; shift ;;
+                -v|--visibility)     visibility="${2^^}"; shift 2 ;;
+                --visibility=*)      visibility="${1#*=}"; visibility="${visibility^^}"; shift ;;
+                -y|--yes)            yes_flag=1; shift ;;
+                -h|--help)
+                    __log "Usage: social interact <like|unlike|comment|reply|delete-comment|share|unshare> <post_urn|post_url> [-p <platform>] [-m <message>]" -t info -l social
+                    return 0
+                    ;;
+                -*)
+                    __log "Unknown option for 'social interact': $1" -t error -l social
+                    return 1
+                    ;;
+                *)
+                    positional+=("$1")
+                    shift
+                    ;;
+            esac
+        done
+
+        if [[ -z "$action" && ${#positional[@]} -gt 0 ]]; then
+            action="${positional[0],,}"
+            positional=("${positional[@]:1}")
+        fi
+
+        case "$action" in
+            like|likes|reaction|react)                         action="like" ;;
+            unlike|unreact|remove-reaction|undo-reaction)      action="unlike" ;;
+            comment|comments)                                  action="comment" ;;
+            reply|replies|reply-comment)                       action="reply" ;;
+            delete-comment|del-comment|delcomment|deletecomment|comment-delete|uncomment|rm-comment|remove-comment) action="delete-comment" ;;
+            share|repost|reshare)                              action="share" ;;
+            unshare|unrepost|unreshare|un-repost)              action="unshare" ;;
+            "")
+                __log "Usage: social interact <like|unlike|comment|reply|delete-comment|share|unshare> <post_urn|post_url> [-p <platform>] [-m <message>]" -t error -l social
+                return 1
+                ;;
+            *)
+                __log "Unknown interaction '$action' (use: like, unlike, comment, reply, delete-comment, share, unshare)." -t error -l social
+                return 1
+                ;;
+        esac
+
+        target="${positional[0]:-}"
+        if [[ -z "$target" && "$action" != "share" ]]; then
+            __log "Post URN, URL or ID is required (e.g., social interact $action urn:li:share:123456)." -t error -l social
+            return 1
+        fi
+
+        local extra_start=1
+        if [[ "$action" == "delete-comment" && ${#positional[@]} -ge 2 && -z "$object_override" && "$target" =~ ^urn:li:(share|ugcPost|activity): ]]; then
+            object_override="$target"
+            target="${positional[1]}"
+            extra_start=2
+        fi
+
+        if [[ ${#positional[@]} -gt $extra_start ]]; then
+            local i extra_msg=""
+            for ((i = extra_start; i < ${#positional[@]}; i++)); do
+                extra_msg+="${extra_msg:+ }${positional[$i]}"
+            done
+            if [[ -n "$extra_msg" ]]; then
+                message="${message:+${message} }${extra_msg}"
+                message_set=1
+            fi
+        fi
+
+        if [[ "$action" == "share" ]]; then
+            if [[ -z "$target" ]] || (( message_set == 0 )); then
+                __social_lnkd_edit_share "$target" "$visibility" "$yes_flag" "${acc:-default}" || return 1
+                target="$_LNKD_SHARE_TARGET"
+                message="$_LNKD_SHARE_MESSAGE"
+                visibility="$_LNKD_SHARE_VISIBILITY"
+                share_confirmed=1
+            fi
+        fi
+
+        if [[ "$action" == "reply" ]]; then
+            action="comment"
+            if [[ -z "$parent_comment" ]]; then
+                if [[ "$target" == urn:li:comment:* ]]; then
+                    parent_comment="$target"
+                else
+                    __log "Reply requires a parent comment URN (e.g., social interact reply urn:li:comment:(urn:li:share:123,456) \"Reply\")." -t error -l social
+                    return 1
+                fi
+            fi
+        fi
+
+        if [[ "$action" == "comment" && "$target" == urn:li:comment:* ]]; then
+            local cparts cthread
+            if ! cparts="$(__social_lnkd_comment_urn_parts "$target")"; then
+                __log "Invalid comment URN: $target" -t error -l social
+                return 1
+            fi
+            cthread="${cparts%%::*}"
+            [[ -z "$parent_comment" ]] && parent_comment="$target"
+            if [[ -n "$object_override" ]]; then
+                target="$object_override"
+            else
+                target="$cthread"
+            fi
+        elif [[ "$action" == "comment" && -n "$object_override" ]]; then
+            target="$object_override"
+        fi
+
+        if [[ "$action" != "delete-comment" ]]; then
+            target="$(__social_lnkd_normalize_target "$target")" || {
+                __log "Invalid LinkedIn post target." -t error -l social
+                return 1
+            }
+        fi
+
+        if [[ -n "$parent_comment" ]]; then
+            parent_comment="$(__social_lnkd_normalize_target "$parent_comment")"
+        fi
+
+        if [[ "$action" == "comment" && -z "${message//[[:space:]]/}" ]]; then
+            __log "Comment message is required (e.g., social interact comment <post_urn> \"Great post!\")." -t error -l social
+            return 1
+        fi
+
+        if [[ "$action" == "like" ]]; then
+            case "$reaction_type" in
+                LIKE|PRAISE|EMPATHY|INTEREST|APPRECIATION|ENTERTAINMENT) ;;
+                *)
+                    __log "Unsupported reaction type '$reaction_type' (use LIKE, PRAISE, EMPATHY, INTEREST, APPRECIATION or ENTERTAINMENT)." -t error -l social
+                    return 1
+                    ;;
+            esac
+        fi
+
+        __social_lnkd_resolve_account "$acc" "$t_env" || return 1
+
+        local esc_author esc_target
+        esc_author="$(__social_json_escape "$_LNKD_URN")"
+        esc_target="$(__social_json_escape "$target")"
+
+        case "$action" in
+            like)
+                local enc_actor payload
+                enc_actor="$(__social_urlencode "$_LNKD_URN")"
+                payload="{
+  \"root\": \"${esc_target}\",
+  \"reactionType\": \"${reaction_type}\"
+}"
+
+                if ! __social_lnkd_request "POST" "${_LNKD_API_REST}/reactions?actor=${enc_actor}" "$payload"; then
+                    local first_code="$_LNKD_HTTP_CODE" first_body="$_LNKD_RESP_BODY"
+                    if [[ "$first_code" == "404" || "$first_code" == "405" ]]; then
+                        local enc_target v2_payload
+                        enc_target="$(__social_urlencode "$target")"
+                        v2_payload="{\"actor\": \"${esc_author}\"}"
+                        if __social_lnkd_request "POST" "${_LNKD_API_V2}/socialActions/${enc_target}/likes" "$v2_payload"; then
+                            __log "Liked LinkedIn post '$target'." -t success -l social
+                            return 0
+                        fi
+                    fi
+                    __log "Failed to react to LinkedIn post '$target' (HTTP $first_code): $first_body" -t error -l social
+                    return 1
+                fi
+
+                __log "Liked LinkedIn post '$target' as $reaction_type." -t success -l social
+                ;;
+
+            unlike)
+                local enc_actor enc_target url success=0
+                enc_actor="$(__social_urlencode "$_LNKD_URN")"
+                enc_target="$(__social_urlencode "$target")"
+                url="${_LNKD_API_REST}/reactions/(actor:${enc_actor},entity:${enc_target})"
+                if __social_lnkd_request "DELETE" "$url"; then
+                    success=1
+                else
+                    local first_code="$_LNKD_HTTP_CODE" first_body="$_LNKD_RESP_BODY"
+                    if [[ "$first_code" == "404" || "$first_code" == "405" ]]; then
+                        if __social_lnkd_request "DELETE" "${_LNKD_API_V2}/socialActions/${enc_target}/likes/${enc_actor}"; then
+                            success=1
+                        fi
+                    fi
+                    if (( ! success )); then
+                        __log "Failed to remove reaction from LinkedIn post '$target' (HTTP $first_code): $first_body" -t error -l social
+                        return 1
+                    fi
+                fi
+                __log "Removed reaction from LinkedIn post '$target'." -t success -l social
+                ;;
+
+            comment)
+                local esc_msg esc_obj esc_parent enc_endpoint payload comment_id comment_urn parent_field=""
+                esc_msg="$(__social_json_escape "$message")"
+                esc_obj="$(__social_json_escape "$target")"
+                enc_endpoint="$(__social_urlencode "${parent_comment:-$target}")"
+                if [[ -n "$parent_comment" ]]; then
+                    esc_parent="$(__social_json_escape "$parent_comment")"
+                    parent_field=",
+  \"parentComment\": \"${esc_parent}\""
+                fi
+                payload="{
+  \"actor\": \"${esc_author}\",
+  \"object\": \"${esc_obj}\",
+  \"message\": {
+    \"text\": \"${esc_msg}\"
+  }${parent_field}
+}"
+
+                if ! __social_lnkd_request "POST" "${_LNKD_API_REST}/socialActions/${enc_endpoint}/comments" "$payload"; then
+                    __log "Failed to comment on LinkedIn post '$target' (HTTP $_LNKD_HTTP_CODE): $_LNKD_RESP_BODY" -t error -l social
+                    return 1
+                fi
+
+                comment_id="$(__social_lnkd_header_value "$_LNKD_RESP_HEADERS" "x-restli-id" || true)"
+                comment_urn="$(__social_json_val "$_LNKD_RESP_BODY" "commentUrn")"
+                if [[ -z "$comment_urn" && -n "$comment_id" ]]; then
+                    comment_urn="urn:li:comment:(${target},${comment_id})"
+                fi
+                __log "Commented on LinkedIn post '$target'${parent_comment:+ (reply to $parent_comment)}${comment_id:+ (comment $comment_id)}." -t success -l social
+                [[ -n "$comment_urn" ]] && echo "$comment_urn"
+                ;;
+
+            delete-comment)
+                local comment_thread="" comment_id="" parts=""
+                if [[ "$target" == urn:li:comment:* ]]; then
+                    parts="$(__social_lnkd_comment_urn_parts "$target" || true)"
+                    if [[ -n "$parts" ]]; then
+                        comment_thread="${parts%%::*}"
+                        comment_id="${parts#*::}"
+                    fi
+                else
+                    comment_id="$target"
+                    if [[ -n "$object_override" ]]; then
+                        comment_thread="$(__social_lnkd_normalize_target "$object_override")"
+                    fi
+                fi
+                if [[ -z "$comment_thread" || -z "$comment_id" ]]; then
+                    __log "Provide a comment URN (urn:li:comment:(...)), or a comment ID with --post <post_urn>." -t error -l social
+                    return 1
+                fi
+                local enc_thread enc_cid delete_url
+                enc_thread="$(__social_urlencode "$comment_thread")"
+                enc_cid="$(__social_urlencode "$comment_id")"
+                delete_url="${_LNKD_API_REST}/socialActions/${enc_thread}/comments/${enc_cid}"
+                if [[ "$_LNKD_URN" == urn:li:organization:* || "$_LNKD_URN" == urn:li:organizationBrand:* ]]; then
+                    delete_url+="?actor=$(__social_urlencode "$_LNKD_URN")"
+                fi
+                if ! __social_lnkd_request "DELETE" "$delete_url"; then
+                    __log "Failed to delete comment '$comment_id' from LinkedIn post '$comment_thread' (HTTP $_LNKD_HTTP_CODE): $_LNKD_RESP_BODY" -t error -l social
+                    return 1
+                fi
+                __log "Removed comment '$comment_id' from LinkedIn post '$comment_thread'." -t success -l social
+                ;;
+
+            share)
+                local esc_msg esc_vis payload new_urn new_url
+                if (( ! share_confirmed )); then
+                    __social_lnkd_share_confirm "$target" "$visibility" "$message" "${_LNKD_ACC:-default}" "$yes_flag" || return 1
+                fi
+                esc_msg="$(__social_json_escape "$message")"
+                esc_vis="$(__social_json_escape "$visibility")"
+                payload="{
+  \"author\": \"${esc_author}\",
+  \"commentary\": \"${esc_msg}\",
+  \"visibility\": \"${esc_vis}\",
+  \"distribution\": {
+    \"feedDistribution\": \"MAIN_FEED\",
+    \"targetEntities\": [],
+    \"thirdPartyDistributionChannels\": []
+  },
+  \"lifecycleState\": \"PUBLISHED\",
+  \"isReshareDisabledByAuthor\": false,
+  \"reshareContext\": {
+    \"parent\": \"${esc_target}\"
+  }
+}"
+
+                if ! __social_lnkd_request "POST" "${_LNKD_API_REST}/posts" "$payload"; then
+                    __log "Failed to share LinkedIn post '$target' (HTTP $_LNKD_HTTP_CODE): $_LNKD_RESP_BODY" -t error -l social
+                    return 1
+                fi
+
+                new_urn="$(__social_lnkd_header_value "$_LNKD_RESP_HEADERS" "x-restli-id" || true)"
+                if [[ -n "$new_urn" ]]; then
+                    new_url="$(__social_lnkd_post_url "$new_urn")"
+                    local cur_cache="${SOCIAL_CACHE[$_LNKD_KEY]:-}"
+                    SOCIAL_CACHE["$_LNKD_KEY"]="${new_urn}${cur_cache:+ $cur_cache}"
+                    __social_save_omnirc
+
+                    local now_str clean_msg hist_file
+                    printf -v now_str "%(%Y-%m-%d %H:%M)T" -1
+                    clean_msg="${message:-${target}}"
+                    clean_msg="${clean_msg//$'\n'/ }"
+                    clean_msg="${clean_msg//$'\t'/ }"
+                    hist_file="$(__social_lnkd_history_file)"
+                    printf "%s\t%s\t%s\t%s\t%s\t%s\n" "$_LNKD_KEY" "$new_urn" "$now_str" "$visibility" "$clean_msg" "$new_url" >> "$hist_file"
+                fi
+
+                __log "Shared LinkedIn post '$target'${new_urn:+ as $new_urn}." -t success -l social
+                if [[ -n "$new_urn" ]]; then
+                    echo "$new_urn"
+                    echo "$new_url"
+                fi
+                ;;
+
+            unshare)
+                local enc_target
+                enc_target="$(__social_urlencode "$target")"
+                if ! __social_lnkd_request "DELETE" "${_LNKD_API_REST}/posts/${enc_target}"; then
+                    __log "Failed to unshare LinkedIn post '$target' (HTTP $_LNKD_HTTP_CODE): $_LNKD_RESP_BODY" -t error -l social
+                    return 1
+                fi
+                __social_lnkd_forget_post "$target"
+                __log "Unshared/removed LinkedIn post '$target'." -t success -l social
+                ;;
+        esac
     }
 
     __social_lnkd_search() {
@@ -1200,7 +1784,8 @@ __linkedin__() {
             if [[ "$_LNKD_HTTP_CODE" == "403" && -f "$hist_file" ]]; then
                 local found_local
                 found_local="$(LC_ALL=C awk -F'\t' -v k="$_LNKD_KEY" -v u="$target" '$1 == k && $2 == u {
-                    printf "{\n  \"id\": \"%s\",\n  \"createdAt\": \"%s\",\n  \"visibility\": \"%s\",\n  \"lifecycleState\": \"PUBLISHED\",\n  \"commentary\": \"%s\"\n}\n", $2, $3, $4, $5
+                    url = (NF >= 6 && $6 != "" ? $6 : "https://www.linkedin.com/feed/update/" $2 "/")
+                    printf "{\n  \"id\": \"%s\",\n  \"createdAt\": \"%s\",\n  \"visibility\": \"%s\",\n  \"lifecycleState\": \"PUBLISHED\",\n  \"url\": \"%s\",\n  \"commentary\": \"%s\"\n}\n", $2, $3, $4, url, $5
                 }' "$hist_file")"
                 if [[ -n "$found_local" ]]; then
                     printf "%s\n" "$found_local"
@@ -1247,21 +1832,7 @@ __linkedin__() {
             return 1
         fi
 
-        local cur_cache="${SOCIAL_CACHE[$_LNKD_KEY]:-}"
-        if [[ -n "$cur_cache" ]]; then
-            local new_cache="" u
-            for u in $cur_cache; do
-                [[ "$u" != "$target" ]] && new_cache+="${new_cache:+ }$u"
-            done
-            SOCIAL_CACHE["$_LNKD_KEY"]="$new_cache"
-            __social_save_omnirc
-        fi
-
-        local hist_file
-        hist_file="$(__social_lnkd_history_file)"
-        if [[ -f "$hist_file" ]]; then
-            LC_ALL=C awk -F'\t' -v k="$_LNKD_KEY" -v u="$target" '!($1 == k && $2 == u)' "$hist_file" > "${hist_file}.tmp" && mv "${hist_file}.tmp" "$hist_file"
-        fi
+        __social_lnkd_forget_post "$target"
 
         __log "Removed LinkedIn post '$target'." -t success -l social
     }

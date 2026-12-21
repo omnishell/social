@@ -21,6 +21,7 @@ COMMANDS:
     content  <subcmd> [options]       Manage markdown content directories & files
     template <subcmd> [options]       Manage template directories and post templates
     publish  [<content>] [options]    Publish content to a registered platform
+    interact <action> [options]       Like, comment on, or share a published post
 
 PLATFORM COMMANDS:
     social platform ls                [-e|--env <env>] [-a|--all]
@@ -51,6 +52,16 @@ PUBLISH COMMANDS:
     social publish ls                 -p|--platform <platform> [-c|--count <N>]
     social publish rm <post_urn>      -p|--platform <platform>
 
+INTERACT COMMANDS:
+    social interact like <post_urn|url|id>    -p|--platform <platform> [--reaction <type>] [-E|--env <env>]
+    social interact unlike <post_urn|url|id>  -p|--platform <platform> [-E|--env <env>]
+    social interact comment <post_urn|url|id> <message...> [--reply <comment_urn>] [-p|--platform <platform>]
+    social interact reply <comment_urn> <message...> [-p|--platform <platform>] [-E|--env <env>]
+    social interact delete-comment <comment_urn|id> [--post <post_urn>] [-p|--platform <platform>]
+    social interact share [<post_urn|url|id>] [-m|--message <text>] [-v|--visibility <vis>] [-p|--platform <platform>] [-y|--yes]
+                                   (opens an editor + preview/confirmation if omitted)
+    social interact unshare <shared_post_urn|url|id> [-p|--platform <platform>]
+
 FLAGS:
     -h, --help                        Show this help message
 EOF
@@ -77,8 +88,11 @@ EOF
             publish|pub)
                 __social_helper_publish "$@"
                 ;;
+            interact|preprint)
+                __social_helper_interact "$@"
+                ;;
             *)
-                __log "Unknown command '$cmd'. Use: social {platform|content|template|publish}" -t error -l social
+                __log "Unknown command '$cmd'. Use: social {platform|content|template|publish|interact}" -t error -l social
                 __social__.__help__
                 return 1
                 ;;
@@ -92,7 +106,7 @@ EOF
         local cmd2="${COMP_WORDS[2]:-}"
 
         if [[ $COMP_CWORD -eq 1 ]]; then
-            COMPREPLY=( $(compgen -W "platform content template publish --help -h" -- "$cur") )
+            COMPREPLY=( $(compgen -W "platform content template publish interact --help -h" -- "$cur") )
             return 0
         fi
 
@@ -253,6 +267,48 @@ EOF
                     COMPREPLY=( $(compgen -W "$(__social_list_template_dirs "$t_plat") $(__social_list_template_names "$t_plat")" -- "$cur") )
                 elif [[ "$cmd2" == "edit" || "$cmd2" == "get" ]]; then
                     COMPREPLY=( $(compgen -W "$(__social_list_template_names "$t_plat")" -- "$cur") )
+                fi
+                ;;
+
+            interact|preprint)
+                if [[ "$prev" == "-p" || "$prev" == "-P" || "$prev" == "--platform" ]]; then
+                    COMPREPLY=( $(compgen -W "$(__social_list_platforms)" -- "$cur") )
+                    return 0
+                fi
+                if [[ "$prev" == "-E" || "$prev" == "--env" ]]; then
+                    COMPREPLY=( $(compgen -W "${!ENVS[*]} ${ENVS[*]}" -- "$cur") )
+                    return 0
+                fi
+                if [[ "$prev" == "--reaction" || "$prev" == "-r" || "$prev" == "--reaction-type" ]]; then
+                    COMPREPLY=( $(compgen -W "LIKE PRAISE EMPATHY INTEREST APPRECIATION ENTERTAINMENT" -- "$cur") )
+                    return 0
+                fi
+                if [[ "$prev" == "-v" || "$prev" == "--visibility" ]]; then
+                    COMPREPLY=( $(compgen -W "PUBLIC CONNECTIONS LOGGED_IN" -- "$cur") )
+                    return 0
+                fi
+                if [[ "$prev" == "--reply" || "$prev" == "--parent" || "$prev" == "--parent-comment" ]]; then
+                    COMPREPLY=( $(compgen -W "urn:li:comment:" -- "$cur") )
+                    return 0
+                fi
+                if [[ "$prev" == "--post" || "$prev" == "--object" || "$prev" == "--target" ]]; then
+                    COMPREPLY=( $(compgen -W "$(__social_lnkd_cached_posts)" -- "$cur") )
+                    return 0
+                fi
+                if [[ "$cur" == -* ]]; then
+                    case "$cmd2" in
+                        like|unlike) COMPREPLY=( $(compgen -W "-p --platform -E --env -r --reaction --reaction-type" -- "$cur") ) ;;
+                        comment)     COMPREPLY=( $(compgen -W "-p --platform -E --env -m --message --reply --parent --parent-comment" -- "$cur") ) ;;
+                        reply)       COMPREPLY=( $(compgen -W "-p --platform -E --env -m --message --post --object --target" -- "$cur") ) ;;
+                        delete-comment|del-comment|delcomment|deletecomment|comment-delete|uncomment|rm-comment|remove-comment)
+                                     COMPREPLY=( $(compgen -W "-p --platform -E --env --post --object --target" -- "$cur") ) ;;
+                        share)       COMPREPLY=( $(compgen -W "-p --platform -E --env -m --message -v --visibility -y --yes" -- "$cur") ) ;;
+                        *)           COMPREPLY=( $(compgen -W "-p --platform -E --env" -- "$cur") ) ;;
+                    esac
+                elif [[ $COMP_CWORD -eq 2 ]]; then
+                    COMPREPLY=( $(compgen -W "like unlike comment reply delete-comment share unshare" -- "$cur") )
+                else
+                    COMPREPLY=( $(compgen -W "$(__social_lnkd_cached_posts) $(__social_list_content_items)" -- "$cur") )
                 fi
                 ;;
 

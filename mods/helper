@@ -220,6 +220,16 @@ __helper__() {
         local tmpl="${2:-default}"
 
         case "${plat}::${tmpl}" in
+            lnkd::share)
+                cat <<'EOF'
+---
+post: ""
+visibility: PUBLIC
+---
+<!-- Put the post URN, URL, or numeric ID in the 'post' field above. -->
+<!-- Write your share commentary below this line. -->
+EOF
+                ;;
             lnkd::article)
                 cat <<'EOF'
 ---
@@ -427,7 +437,7 @@ EOF
             return 0
         fi
 
-        if [[ "$tmpl" != "default" && "$tmpl" != "article" ]]; then
+        if [[ "$tmpl" != "default" && "$tmpl" != "article" && "$tmpl" != "share" ]]; then
             __log "Template '$tmpl' not found for platform '$plat' in any registered template directory." -t error -l social
             return 1
         fi
@@ -467,6 +477,7 @@ EOF
         else
             names["default"]=1
             names["article"]=1
+            [[ "$plat" == "lnkd" ]] && names["share"]=1
             for k in "${!SOCIAL_TEMPLATES[@]}"; do
                 if [[ "$k" == "${raw_plat}::"* || "$k" == "${plat}::"* ]]; then
                     names["${k#*::}"]=1
@@ -1193,9 +1204,89 @@ EOF
         esac
     }
 
+    __social_resolve_platform_target() {
+        __social_load_omnirc
+        local plat_arg="${1:-lnkd}" t_env="${2:-${ENV:-global}}"
+        local p_key="${t_env}::${plat_arg}"
+        local p_type="" acc_name=""
+
+        if [[ -n "${SOCIAL_PLATFORMS[$p_key]:-}" ]]; then
+            local p_data="${SOCIAL_PLATFORMS[$p_key]}"
+            p_type="$(__social_normalize_platform "$(__social_kv_get "$p_data" "type")")"
+            acc_name="$(__social_kv_get "$p_data" "account")"
+        else
+            p_type="$(__social_normalize_platform "$plat_arg")"
+            if [[ -n "${SOCIAL_ACCOUNTS[${t_env}::lnkd::${plat_arg}]:-}" ]]; then
+                p_type="lnkd"
+                acc_name="$plat_arg"
+            fi
+        fi
+
+        printf "%s::%s" "$p_type" "$acc_name"
+    }
+
+    __social_helper_interact() {
+        __social_load_omnirc
+        local plat_arg="lnkd" t_env="${ENV:-global}"
+        local -a rest_args=()
+        local seen_rest=0
+
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                -p|-P|--platform) plat_arg="$2"; shift 2 ;;
+                --platform=*)     plat_arg="${1#*=}"; shift ;;
+                -E|--env)         t_env="$2"; shift 2 ;;
+                --env=*)          t_env="${1#*=}"; shift ;;
+                preprint)
+                    if (( ! seen_rest )); then
+                        shift
+                    else
+                        rest_args+=("$1"); seen_rest=1; shift
+                    fi
+                    ;;
+                interact)
+                    if (( ! seen_rest )); then
+                        shift
+                    else
+                        rest_args+=("$1"); seen_rest=1; shift
+                    fi
+                    ;;
+                *)
+                    rest_args+=("$1"); seen_rest=1; shift
+                    ;;
+            esac
+        done
+
+        if [[ ${#rest_args[@]} -eq 0 ]]; then
+            __log "Usage: social interact <like|comment|share> <post_urn|post_url> [-p <platform>] ..." -t error -l social
+            return 1
+        fi
+
+        local plat_info p_type acc_name
+        plat_info="$(__social_resolve_platform_target "$plat_arg" "$t_env")"
+        p_type="${plat_info%%::*}"
+        acc_name="${plat_info#*::}"
+
+        local interact_fn="__social_${p_type}_interact"
+        if [[ -n "$p_type" ]] && declare -F "$interact_fn" >/dev/null 2>&1; then
+            local -a provider_args=(-E "$t_env")
+            [[ -n "$acc_name" ]] && provider_args+=(-a "$acc_name")
+            "$interact_fn" "${provider_args[@]}" "${rest_args[@]}"
+            return $?
+        fi
+
+        __log "Unsupported or unregistered platform: '$plat_arg'. Register it with 'social platform set $plat_arg -t linkedin ...' or install a provider implementing '$interact_fn'." -t error -l social
+        return 1
+    }
+
     __social_helper_publish() {
         __social_load_omnirc
         local sub="${1:-}"
+        if [[ "$sub" == "interact" ]]; then
+            shift
+            __social_helper_interact "$@"
+            return $?
+        fi
         local content_name="" dir_name="" plat_arg="" tmpl_name="default" t_env="${ENV:-global}"
         local force_edit=0 yes_flag=0 count=10
 

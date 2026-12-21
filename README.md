@@ -12,8 +12,11 @@
   - Supports text posts, **article/link shares**, and **image/thumbnail uploads** (automatic asset initialization, binary upload, and URN attachment).
   - Supports publishing as a personal profile (`urn:li:person:...`) or an organization/company page (`urn:li:organization:...`) with visibility controls (`PUBLIC`, `CONNECTIONS`, `LOGGED_IN`).
   - Automatic LinkedIn REST API version negotiation with `/v2/ugcPosts` fallback and a local post history index (`~/.omni/social/linkedin_posts.tsv`) for listing and deleting published posts.
+  - Prints the direct URL of a publication after publishing or sharing it (e.g., `https://www.linkedin.com/feed/update/urn:li:share:.../`).
+  - **Post interactions (`social interact`)**: Like/unlike, comment/reply, delete comments on, and share/unshare existing LinkedIn posts using a post URN, URL, or numeric ID. Providers can add interactions by implementing `__social_<type>_interact`.
+  - **Post URLs everywhere**: `social publish ls` and local post history entries include the direct LinkedIn URL for each post.
 - **Markdown Content & Draft Workflow (`social content`)**: Organize posts across named content directories, inspect `[DRAFT]` vs. `[READY]` status in terminal listings, and prevent accidental publication of posts marked `draft: true`.
-- **Reusable Templates (`social template`)**: Includes built-in `default` and `article` templates and supports custom global or platform-specific templates.
+- **Reusable Templates (`social template`)**: Includes built-in `default`, `article`, and LinkedIn `share` templates and supports custom global or platform-specific templates, including pre-filled share commentary/hashtags.
 
 ## Prerequisites
 
@@ -153,7 +156,7 @@ Excited to share **Omni**, our modular shell framework for Bash!
 
 ## 3. Managing Templates (`social template`)
 
-`social` ships with two built-in templates (`default` and `article`) and lets you register custom template directories or files:
+`social` ships with built-in templates (`default`, `article`, and LinkedIn `share`) and lets you register custom template directories or files:
 
 ```bash
 # List available templates (built-in and custom) or template directories
@@ -171,6 +174,9 @@ social template get <template_name> [-d|--dir <template_dir>] [-p|--platform <pl
 
 # Remove a template or unregister a template directory
 social template rm <name> [-d|--dir <template_dir>] [-p|--platform <platform>]
+
+# Customize the LinkedIn share template (e.g., pre-fill commentary or hashtags)
+social template edit share -p linkedin
 ```
 
 ---
@@ -190,3 +196,42 @@ social publish ls [-p|--platform <platform>] [-c|--count <N>]
 # Delete a published post from LinkedIn by its URN (e.g., urn:li:share:... or urn:li:ugcPost:...)
 social publish rm <post_urn> [-p|--platform <platform>]
 ```
+
+---
+
+## 5. Interacting with Published Posts (`social interact`)
+
+Like/react to, comment on, or share (repost) an existing post. The target may be a post URN (`urn:li:share:...`, `urn:li:ugcPost:...`), a LinkedIn post URL, or a numeric post ID:
+
+```bash
+# Like (or react to) a post; reaction types: LIKE (default), PRAISE, EMPATHY, INTEREST, APPRECIATION, ENTERTAINMENT
+social interact like <post_urn|url|id> -p|--platform <platform> [-r|--reaction <type>]
+
+# Remove your reaction (unlike) from a post
+social interact unlike <post_urn|url|id> -p|--platform <platform>
+
+# Comment on a post
+social interact comment <post_urn|url|id> "Great post!" -p|--platform <platform>
+
+# Reply to an existing comment (nested comment)
+social interact reply <comment_urn> "Thanks for reading!" -p|--platform <platform>
+social interact comment <post_urn|url|id> "Thanks!" --reply <comment_urn> -p|--platform <platform>
+
+# Delete a comment (full comment URN, or comment ID + parent post URN)
+social interact delete-comment <comment_urn> -p|--platform <platform>
+social interact delete-comment <comment_id> --post <post_urn> -p|--platform <platform>
+
+# Share (repost) a post with commentary
+social interact share <post_urn|url|id> [-m|--message "Interesting read"] [-v|--visibility PUBLIC] -p|--platform <platform>
+
+# Omitting the message (or the post target) opens the customizable 'share'
+# template in $EDITOR, then shows a preview/confirmation prompt
+social interact share <post_urn|url|id> -p|--platform <platform>
+social interact share -p|--platform <platform>
+social interact share <post_urn|url|id> -m "Interesting read" -p|--platform <platform> -y
+
+# Unshare (delete a reshared post) using the reshared post URN/URL/ID
+social interact unshare <shared_post_urn|url|id> -p|--platform <platform>
+```
+
+Sharing a post prints the URN and direct URL of the new reshared publication. Deleting comments requires either a comment URN (`urn:li:comment:(urn:li:share:...,id)`) or a comment ID with `--post <post_urn>` / `--object <post_urn>`. Use `-E|--env <env>` to select a specific Omni environment and `-a|--account <account>` to override the account.
