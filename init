@@ -55,8 +55,9 @@ PUBLISH COMMANDS:
 INTERACT COMMANDS:
     social interact like <post_urn|url|id>    -p|--platform <platform> [--reaction <type>] [-E|--env <env>]
     social interact unlike <post_urn|url|id>  -p|--platform <platform> [-E|--env <env>]
-    social interact comment <post_urn|url|id> <message...> [--reply <comment_urn>] [-p|--platform <platform>]
-    social interact reply <comment_urn> <message...> [-p|--platform <platform>] [-E|--env <env>]
+    social interact comment <post_urn|url|id> [<message...>] [--reply <comment_urn>] [-p|--platform <platform>] [-y|--yes]
+                                   (opens an editor + preview/confirmation if message is omitted)
+    social interact reply <comment_urn> [<message...>] [-p|--platform <platform>] [-E|--env <env>] [-y|--yes]
     social interact delete-comment <comment_urn|id> [--post <post_urn>] [-p|--platform <platform>]
     social interact share [<post_urn|url|id>] [-m|--message <text>] [-v|--visibility <vis>] [-p|--platform <platform>] [-y|--yes]
                                    (opens an editor + preview/confirmation if omitted)

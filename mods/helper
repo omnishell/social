@@ -230,6 +230,11 @@ visibility: PUBLIC
 <!-- Write your share commentary below this line. -->
 EOF
                 ;;
+            lnkd::comment)
+                cat <<'EOF'
+<!-- Write your LinkedIn comment below this line. -->
+EOF
+                ;;
             lnkd::article)
                 cat <<'EOF'
 ---
@@ -437,7 +442,7 @@ EOF
             return 0
         fi
 
-        if [[ "$tmpl" != "default" && "$tmpl" != "article" && "$tmpl" != "share" ]]; then
+        if [[ "$tmpl" != "default" && "$tmpl" != "article" && "$tmpl" != "share" && "$tmpl" != "comment" ]]; then
             __log "Template '$tmpl' not found for platform '$plat' in any registered template directory." -t error -l social
             return 1
         fi
